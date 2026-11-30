@@ -33,6 +33,7 @@ enum Moss {
     // Request kinds.
     static let kindSearch: UInt8 = 1
     static let kindArticle: UInt8 = 2
+    static let kindPage: UInt8 = 3
     static let kindSpecs: UInt8 = 5
     static let kindSearchAll: UInt8 = 6
 
@@ -133,23 +134,43 @@ enum Moss {
         var id: String { title }
     }
 
-    /// A combined search answer: {"wiki": [[title, blurb], ...], "community": [...], "more": bool}
-    static func decodeSearchAll(_ data: Data) -> (wiki: [SearchResult], community: [String])? {
+    /// A community page in search results.
+    struct CommunityResult: Identifiable, Hashable {
+        var address: String
+        var title: String
+        var author: String
+        var fingerprint: String
+        var about: String
+        var version: Int
+        var id: String { address }
+    }
+
+    struct SearchAnswer {
+        var wiki: [SearchResult] = []
+        var community: [CommunityResult] = []
+        var more = false            // more community pages after these
+    }
+
+    /// A combined search answer: {"wiki": [[title, blurb], ...], "community": [{a, t, n, f, d, v}, ...], "more": bool}
+    static func decodeSearchAll(_ data: Data) -> SearchAnswer? {
         guard let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return nil }
-        var wiki: [SearchResult] = []
+        var answer = SearchAnswer()
         for item in (dict["wiki"] as? [Any]) ?? [] {
             if let pair = item as? [Any], let t = pair.first as? String {
-                wiki.append(SearchResult(title: t, blurb: (pair.count > 1 ? pair[1] as? String : nil) ?? ""))
+                answer.wiki.append(SearchResult(title: t, blurb: (pair.count > 1 ? pair[1] as? String : nil) ?? ""))
             }
         }
-        var community: [String] = []
         for item in (dict["community"] as? [Any]) ?? [] {
-            if let page = item as? [String: Any], let t = page["t"] as? String {
-                community.append(t)
-            }
+            guard let page = item as? [String: Any], let a = page["a"] as? String, let t = page["t"] as? String else { continue }
+            answer.community.append(CommunityResult(address: a, title: t,
+                                                    author: page["n"] as? String ?? "",
+                                                    fingerprint: page["f"] as? String ?? "",
+                                                    about: page["d"] as? String ?? "",
+                                                    version: (page["v"] as? NSNumber)?.intValue ?? 0))
         }
-        return (wiki, community)
+        answer.more = (dict["more"] as? Bool) ?? false
+        return answer
     }
 
     /// An older vault's search answer: one "title<TAB>blurb" per line.

@@ -17,6 +17,7 @@ and dropped the next time settings are saved.
     scope     MeshCore region to keep flooded traffic inside, or null
     route     send bulk traffic along the learned route instead of flooding (opt-in)
     branch    which GitHub branch `moss update` follows: main or experimental
+    diagnostic  print every step as it happens and keep a log (see diag.py)
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import os
 from pathlib import Path
 
 DEFAULTS = {"role": None, "port": None, "ble": None, "channel": "#moss",
-            "scope": None, "branch": "main", "route": False}
+            "scope": None, "branch": "main", "route": False, "diagnostic": False}
 
 
 def radio_label(cfg: dict) -> str:

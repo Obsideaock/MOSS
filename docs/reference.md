@@ -3,12 +3,16 @@
 Look-up material: problems and fixes, every command, where files are
 kept, and what's in the repository.
 
-**On this page:** [Troubleshooting](#troubleshooting) · [Command reference](#command-reference) ·
+**On this page:** [Troubleshooting](#troubleshooting) · [Diagnostic mode](#diagnostic-mode) · [Command reference](#command-reference) ·
 [Where things are stored](#where-things-are-stored) · [Repository layout](#repository-layout)
 
 ---
 
 ## Troubleshooting
+
+Not in the table, or not sure where it goes wrong? Turn on
+[diagnostic mode](#diagnostic-mode) and try again: every step prints as it
+happens.
 
 | You see | Likely cause | Fix |
 |---|---|---|
@@ -28,7 +32,7 @@ kept, and what's in the repository.
 | `no such port` | Wrong `--port` | The message lists the ports found; on the Pi use the full `/dev/serial/by-id/...` path. |
 | `... stayed busy` / `Access is denied` at start | Another program (MeshCore app, another terminal) holds the port | Close it, or `python tools/reset_radio.py --who`. |
 | Status bar red, *reconnecting…* | Radio unplugged or laptop just woke | Wait or replug; it recovers by itself. |
-| `radio link lost: ...` and it never comes back | The reason is in the message; `still can't reopen COM12` lines say why reopening fails | Close anything else using the port; replug; run with `--debug` and look at the last lines. |
+| `radio link lost: ...` and it never comes back | The reason is in the message; `still can't reopen COM12` lines say why reopening fails | Close anything else using the port; replug; turn on [diagnostic mode](#diagnostic-mode) and look at the last lines. |
 | `the signing key doesn't own this address` / `signature doesn't match` | A page that was forged or altered | Don't trust it. |
 | `too big: N spores, this Seed Vault's cap is 250` | The page is over the vault's size cap | Split it into two pages linked to each other, or ask the vault's owner. |
 | `uploads for today are used up` / `airtime for today is used up` | A daily upload limit | Try tomorrow; the page stays in the outbox. |
@@ -43,6 +47,46 @@ kept, and what's in the repository.
 | Stuck on *Waiting for the capsule* | The capsule was lost and the reader's asks aren't getting out | It now catches a repeated capsule within 50 spores. If it still gives up, check the laptop's terminal for "refused to send" lines. |
 | Article shows `shortened to save airtime` | The vault runs with `--max-bytes` | Remove it from `MOSS_EXTRA`, then refresh the article. |
 | A saved article lacks links, math or tables | Saved by an older version | Refresh it (circular arrow). |
+| Searching a fresh Seed Vault finds nothing, but opening an exact title works | MOSS before 0.6.2 with libzim 4 (it renamed its search calls) | `moss update` on the Pi. |
+
+---
+
+## Diagnostic mode
+
+For when something fails and the message doesn't say enough. MOSS then
+prints every step as it happens, with the time:
+
+- reaching the radio: the Bluetooth scan (every device seen, and whether
+  your radio is advertising), pairing and the PIN exchange on Windows, the
+  link coming up, the radio describing itself, each channel slot while
+  finding `#moss`, and every reconnect with its reason
+- every datagram sent (→) and heard (←) on `#moss`, in words: `CHUNK #4d2b
+  spore 3`, `NACK asks for 2 missing: 4, 7`, with the signal it arrived on
+- each stage of a request: asked, in line, finding it, spores arriving,
+  repairs, checked
+- the whole Python error behind any failure, not just its last line
+- the Bluetooth library's (bleak's) own log
+
+Turn it on:
+
+- **in the menu**: *Settings → Diagnostic mode* on a reader, *Diagnostic
+  mode* on a Seed Vault (which restarts its service, so the service's log
+  shows every step too). It stays on until you turn it off.
+- **for one command**: add `--debug`, e.g. `moss --debug setup` or
+  `moss search lichen --debug`.
+- **anywhere**: set `MOSS_DIAG=1` (and `MOSS_DIAG=0` to force it off).
+
+Everything also goes into a log file in `~/.moss/logs/`, and MOSS prints its
+name when it exits, ready to send to whoever is helping. The file has even
+more: the MeshCore library's record of every byte to and from the radio
+(too fast to read on screen). The newest 10 files are kept; a Seed Vault
+left in diagnostic mode rolls its file over every 10 MB.
+
+Never written: the Bluetooth PIN (MOSS masks it even in the MeshCore
+library's own log), keys, and what's inside encrypted messages. Search words
+and titles you type can appear, so look over a log before posting it
+publicly. Turn diagnostic mode off again when you're done: it's a lot of
+output.
 
 ---
 
@@ -80,7 +124,8 @@ Run `moss <command> --help` for every option.
 
 Options shared by radio commands: `--port`, `--ble [ADDRESS]` and `--pin`
 (Bluetooth instead of USB; MOSS pairs with the PIN itself on Windows), `--channel-name` (default `#moss`), `--scope`,
-`--route` (opt-in routing), `--cache`, `--debug`. Reader options: `--refresh` (ask over radio
+`--route` (opt-in routing), `--cache`, `--debug` ([diagnostic mode](#diagnostic-mode) for that
+run; also `moss --debug <command>`). Reader options: `--refresh` (ask over radio
 even if saved), `--quiet` (seconds of silence before asking for bare
 patches, default 6), `--idle`, `--plain`, `--no-pager`, and `--sim FOLDER_OR_ZIM`
 (with `--sim-loss`, `--sim-airtime`, `--pad-sizes`, `--no-links`) for a
@@ -99,7 +144,8 @@ is a `Gateway` setting in code (`capsule_every`).
 | `~/.moss/cache/index.json` | Laptop | Titles, sizes, when fetched |
 | `~/.moss/cache/searches.json` | Laptop | Past searches and their results |
 | `~/.moss/vault.json` | Laptop | The trusted Seed Vault's public keys and fingerprint |
-| `~/.moss/config.json` | Both | What setup remembered: reader or vault, radio port or Bluetooth radio (and PIN), channel, scope, update branch |
+| `~/.moss/config.json` | Both | What setup remembered: reader or vault, radio port or Bluetooth radio (never the PIN), channel, scope, update branch, diagnostic mode |
+| `~/.moss/logs/diag-*.log` | Both | [Diagnostic mode](#diagnostic-mode) logs (the newest 10) |
 | Browser storage | Laptop | The *Read later* list and light/dark theme |
 | `~/.moss/authors/<id>/key.pem` | Laptop | An author identity's private signing key (readable only by you; back it up) |
 | `~/.moss/authors/<id>/pages.json`, `history/` | Laptop | Pages you published with it, and every version's text |

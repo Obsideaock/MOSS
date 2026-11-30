@@ -716,8 +716,7 @@ class ZimSource:
             return []
         from libzim.suggestion import SuggestionSearcher
         try:
-            s = SuggestionSearcher(self.zim).suggest(query)
-            return list(s.getResults(0, n))
+            return _paths(SuggestionSearcher(self.zim).suggest(query), n)
         except Exception:
             return []
 
@@ -726,8 +725,7 @@ class ZimSource:
             return []
         from libzim.search import Query, Searcher
         try:
-            s = Searcher(self.zim).search(Query().set_query(query))
-            return list(s.getResults(0, n))
+            return _paths(Searcher(self.zim).search(Query().set_query(query)), n)
         except Exception:
             return []
 
@@ -810,3 +808,11 @@ class ZimSource:
 
     async def article(self, title: str) -> tuple[str, str]:
         return await asyncio.to_thread(self._article, title)
+
+
+def _paths(results, n: int) -> list[str]:
+    """The first n entry paths of a libzim search. libzim 3 calls it
+    getResults and gives paths; libzim 4 calls it get_results and gives
+    result objects (with .path) for full-text search."""
+    get = getattr(results, "get_results", None) or results.getResults
+    return [getattr(r, "path", r) for r in get(0, n)]

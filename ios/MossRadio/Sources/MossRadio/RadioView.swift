@@ -15,6 +15,7 @@ struct RadioView: View {
                     }
                     actions
                 }
+                .mossRows()
 
                 if link.isReady, let info = link.info {
                     Section("Radio") {
@@ -28,6 +29,7 @@ struct RadioView: View {
                         }
                         LabeledContent(link.channelName, value: "slot \(link.slot ?? -1)")
                     }
+                    .mossRows()
                 }
 
                 if link.phase == .scanning || (!link.radios.isEmpty && !link.isReady) {
@@ -58,6 +60,7 @@ struct RadioView: View {
                     } footer: {
                         Text("Tap one to connect. The first time, iOS asks for its PIN: it's in the MeshCore app (that radio's settings) or on the radio's screen.")
                     }
+                    .mossRows()
                 }
 
                 Section {
@@ -79,6 +82,7 @@ struct RadioView: View {
                 } footer: {
                     Text("Everything MOSS-related your radio hears, with its signal. \"direct\" means no repeater was involved.")
                 }
+                .mossRows()
 
                 if !link.notes.isEmpty {
                     Section("Notes") {
@@ -88,8 +92,10 @@ struct RadioView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .mossRows()
                 }
             }
+            .mossList()
             .navigationTitle("Radio")
         }
     }

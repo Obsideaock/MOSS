@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import config, service
+from . import config, diag, service
 
 Out = Callable[[str], None]
 
@@ -25,6 +25,8 @@ class UpdateError(Exception):
 
 def _git(repo: Path, *args: str, check: bool = True) -> str:
     r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    diag.say("update", f"git {' '.join(args)} -> exit {r.returncode}"
+             + (f"\n{(r.stdout + r.stderr).strip()}" if (r.stdout + r.stderr).strip() else ""))
     if check and r.returncode != 0:
         raise UpdateError(f"git {' '.join(args)} failed: {(r.stderr or r.stdout).strip()}")
     return r.stdout.strip()
@@ -46,6 +48,8 @@ def install_packages(repo: Path, out=print) -> bool:
     out("updating Python packages...")
     r = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "-e", str(repo)],
                        capture_output=True, text=True)
+    diag.say("update", f"pip install -e {repo} -> exit {r.returncode}"
+             + (f"\n{(r.stdout + r.stderr).strip()}" if (r.stdout + r.stderr).strip() else ""))
     if r.returncode != 0:
         detail = ((r.stderr or "") + (r.stdout or "")).strip().splitlines()
         for line in detail[-15:]:

@@ -1,5 +1,4 @@
 import CoreLocation
-import MapKit
 import SwiftUI
 
 struct RangeView: View {
@@ -7,7 +6,6 @@ struct RangeView: View {
     @EnvironmentObject var tester: RangeTester
     @EnvironmentObject var location: LocationService
     @EnvironmentObject var client: MossClient
-    @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
 
     private let intervals: [Double] = [5, 10, 15, 30, 60]
 
@@ -15,10 +13,11 @@ struct RangeView: View {
         NavigationStack {
             List {
                 Section {
-                    RangeMap(run: tester.current ?? tester.runs.first, vault: tester.vaultSpot, camera: $camera)
+                    RangeMap(run: tester.current ?? tester.runs.first, vault: tester.vaultSpot)
                         .frame(height: 280)
                         .listRowInsets(EdgeInsets())
                 }
+                .mossRows()
 
                 Section {
                     if tester.running {
@@ -59,6 +58,7 @@ struct RangeView: View {
                 } footer: {
                     Text("Every few seconds the phone sends a ping on #moss. The Seed Vault answers each one with how well it heard you; the phone notes how well it heard the answer, and where you were.")
                 }
+                .mossRows()
 
                 Section {
                     Picker("Ping every", selection: $tester.interval) {
@@ -90,6 +90,7 @@ struct RangeView: View {
                 } footer: {
                     Text("Direct only: pings go to radios in range, never through repeaters, so the test measures the direct link and doesn't load the shared mesh. Turn it off to test reaching the vault through repeaters. Setting the vault's spot gives each ping a distance.")
                 }
+                .mossRows()
 
                 if let run = tester.current, !run.records.isEmpty {
                     Section("This test") {
@@ -97,6 +98,7 @@ struct RangeView: View {
                             PingRow(record: r)
                         }
                     }
+                    .mossRows()
                 }
 
                 Section("Earlier tests") {
@@ -124,7 +126,9 @@ struct RangeView: View {
                         }
                     }
                 }
+                .mossRows()
             }
+            .mossList()
             .navigationTitle("Range test")
             .onAppear { location.start(background: false) }
             .onDisappear {
@@ -139,38 +143,6 @@ func pingColor(_ r: PingRecord) -> Color {
     if r.answered { return .green }
     if r.sent { return .red }
     return .gray
-}
-
-struct RangeMap: View {
-    let run: RangeRun?
-    let vault: CLLocationCoordinate2D?
-    @Binding var camera: MapCameraPosition
-
-    var body: some View {
-        Map(position: $camera) {
-            UserAnnotation()
-            if let v = vault {
-                Marker("Seed Vault", systemImage: "leaf.fill", coordinate: v)
-                    .tint(mossGreen)
-            }
-            if let run = run {
-                ForEach(run.records.filter { $0.coordinate != nil }) { r in
-                    Annotation("", coordinate: r.coordinate!, anchor: .center) {
-                        Circle()
-                            .fill(pingColor(r))
-                            .frame(width: 11, height: 11)
-                            .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
-                    }
-                }
-            }
-        }
-        .mapStyle(.standard(pointsOfInterest: .excludingAll))
-        .mapControls {
-            MapUserLocationButton()
-            MapCompass()
-            MapScaleView()
-        }
-    }
 }
 
 struct RunSummary: View {
@@ -242,7 +214,6 @@ struct PingRow: View {
 struct RunDetail: View {
     @EnvironmentObject var tester: RangeTester
     let run: RangeRun
-    @State private var camera: MapCameraPosition = .automatic
 
     var vaultSpot: CLLocationCoordinate2D? {
         guard let la = run.vaultLatitude, let lo = run.vaultLongitude else { return nil }
@@ -252,10 +223,11 @@ struct RunDetail: View {
     var body: some View {
         List {
             Section {
-                RangeMap(run: run, vault: vaultSpot, camera: $camera)
+                RangeMap(run: run, vault: vaultSpot)
                     .frame(height: 300)
                     .listRowInsets(EdgeInsets())
             }
+            .mossRows()
             Section {
                 RunSummary(run: run)
                 LabeledContent("Pinged every", value: "\(Int(run.interval)) s")
@@ -267,12 +239,15 @@ struct RunDetail: View {
                     Label("Export as CSV", systemImage: "square.and.arrow.up")
                 }
             }
+            .mossRows()
             Section("Pings") {
                 ForEach(run.records.reversed()) { r in
                     PingRow(record: r)
                 }
             }
+            .mossRows()
         }
+        .mossList()
         .navigationTitle(run.title)
         .navigationBarTitleDisplayMode(.inline)
     }

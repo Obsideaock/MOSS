@@ -16,6 +16,9 @@ struct TransferProgress {
     var eta: Double?
     var queuePosition = 0
     var attempt = 0
+    var preview = ""             // the article's text so far (not checked yet)
+    var firstMissing: Int?       // the first spore not in yet, once later ones are
+    var laterHere = 0            // ...and how many spores after it are already here
 
     var fraction: Double { total > 0 ? Double(have.count) / Double(total) : 0 }
 }
@@ -41,19 +44,24 @@ private final class Exchange {
     var lastHeard = uptime()
     var firstChunkAt: Double?
     var badCapsules = 0
+    let wantPreview: Bool
+    var preview: PreviewDecoder?
 
-    init(rid: UInt16, seal: ReaderSession) {
+    init(rid: UInt16, seal: ReaderSession, wantPreview: Bool) {
         self.rid = rid
         self.seal = seal
+        self.wantPreview = wantPreview
     }
 
-    func take(_ raw: Data) {
-        guard raw.count >= 3, Moss.peekID(raw) == rid else { return }     // someone else's conversation
+    /// Take a datagram if it's part of this conversation; true if it was.
+    @discardableResult
+    func take(_ raw: Data) -> Bool {
+        guard raw.count >= 3, Moss.peekID(raw) == rid else { return false }     // someone else's conversation
         let kind = raw.at(0)
         lastHeard = uptime()
         switch kind {
         case Moss.sealedCapsule:
-            if capsule != nil { return }
+            if capsule != nil { return true }
             do {
                 let c = try seal.openCapsule(raw)
                 capsule = c
@@ -62,17 +70,24 @@ private final class Exchange {
                 }
                 early = [:]
                 if !chunks.isEmpty && firstChunkAt == nil { firstChunkAt = uptime() }
+                if wantPreview, let key = seal.replyKeyBytes {
+                    preview = PreviewDecoder(key: key, bodyLength: c.bodyLength,
+                                             compressed: c.flags & Moss.flagZlib != 0)
+                    preview?.feed(chunks)
+                }
             } catch {
                 badCapsules += 1             // not ours (same number), or tampered with
+                return false
             }
         case Moss.chunk:
-            guard let parsed = Moss.parseChunk(raw) else { return }
+            guard let parsed = Moss.parseChunk(raw) else { return false }
             let index = parsed.index
             let payload = parsed.payload
             if let c = capsule {
                 if index < c.total && chunks[index] == nil {
                     if firstChunkAt == nil { firstChunkAt = uptime() }
                     chunks[index] = payload
+                    preview?.feed(chunks)
                 }
             } else {
                 if early[index] == nil { early[index] = payload }
@@ -88,10 +103,13 @@ private final class Exchange {
         case Moss.sealedError:
             if let text = try? seal.openError(raw) {
                 error = text.isEmpty ? "the Seed Vault refused the request" : text
+            } else {
+                return false
             }
         default:
             break
         }
+        return true
     }
 }
 
@@ -100,6 +118,7 @@ final class MossClient: ObservableObject {
     @Published private(set) var vault: TrustedVault? = nil
     @Published private(set) var otherVault: String? = nil      // a vault with a different key answered
     @Published var notice: String? = nil
+    @Published private(set) var lastHeardVault: Date? = nil   // its hello, or a reply to us
 
     let link: RadioLink
     let keyring = Keyring()
@@ -138,15 +157,19 @@ final class MossClient: ObservableObject {
             case .trusted:
                 notice = "Trusting Seed Vault \(hello.fingerprint) (\(hello.name)), first contact. Check it matches the fingerprint the Pi shows."
                 heardHello = true
+                lastHeardVault = Date()
             case .known:
                 heardHello = true
+                lastHeardVault = Date()
             case .mismatch:
                 otherVault = hello.fingerprint
             }
             vault = keyring.vault
             return
         }
-        active?.take(raw)
+        if active?.take(raw) == true {
+            lastHeardVault = Date()
+        }
     }
 
     /// Ask "who's there?" and wait for the Seed Vault's hello: is it reachable,
@@ -182,6 +205,7 @@ final class MossClient: ObservableObject {
         if let x = keyring.xPub { return x }
         let started = uptime()
         for attempt in 1...(requestAttempts + 5) {
+            try Task.checkCancellation()
             var p = TransferProgress()
             p.message = "looking for the Seed Vault"
             p.attempt = attempt
@@ -190,7 +214,7 @@ final class MossClient: ObservableObject {
             heardHello = false
             await link.send(Moss.makeWhois(UInt16.random(in: 1...0xFFFF)))
             let until = uptime() + requestTimeout
-            while uptime() < until && !heardHello {
+            while uptime() < until && !heardHello && !Task.isCancelled {
                 await snooze(0.25)
             }
             if let x = keyring.xPub { return x }
@@ -200,32 +224,47 @@ final class MossClient: ObservableObject {
 
     // ------------------------------------------------------------ what the app asks for
 
-    func search(_ query: String, report: @escaping @MainActor (TransferProgress) -> Void) async throws -> (wiki: [Moss.SearchResult], community: [String]) {
+    /// Search Wikipedia and community pages. `offset` skips community pages
+    /// already shown (for "more"); Wikipedia results only come with the first.
+    func search(_ query: String, offset: Int = 0, report: @escaping @MainActor (TransferProgress) -> Void) async throws -> Moss.SearchAnswer {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { throw AppProblem("Type something to search for.") }
         do {
-            let got = try await fetch(kind: Moss.kindSearchAll, query: "0\u{1F}\(q)", report: report)
+            let got = try await fetch(kind: Moss.kindSearchAll, query: "\(offset)\u{1F}\(q)", report: report)
             guard let decoded = Moss.decodeSearchAll(got.content) else {
                 throw AppProblem("The Seed Vault's answer didn't make sense.")
             }
             return decoded
         } catch let e as AppProblem where e.description.trimmingCharacters(in: .whitespaces) == "bad request" {
             // A vault from before combined search: Wikipedia only.
+            guard offset == 0 else { return Moss.SearchAnswer() }
             let got = try await fetch(kind: Moss.kindSearch, query: q, report: report)
-            return (Moss.decodeResults(got.content), [])
+            return Moss.SearchAnswer(wiki: Moss.decodeResults(got.content), community: [], more: false)
         }
     }
 
     func article(_ title: String, report: @escaping @MainActor (TransferProgress) -> Void) async throws -> (title: String, text: String, spores: Int, seconds: Double) {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { throw AppProblem("No article title.") }
-        let got = try await fetch(kind: Moss.kindArticle, query: t, report: report)
+        let got = try await fetch(kind: Moss.kindArticle, query: t, wantPreview: true, report: report)
         return (got.name.isEmpty ? t : got.name, String(decoding: got.content, as: UTF8.self), got.spores, got.elapsed)
+    }
+
+    /// A community page's file, by its moss: address. The caller checks it (PageStore.accept).
+    func page(_ address: String, report: @escaping @MainActor (TransferProgress) -> Void) async throws -> Fetched {
+        let a = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard CommunityPage.isAddress(a) else { throw AppProblem("That isn't a MOSS page address.") }
+        do {
+            return try await fetch(kind: Moss.kindPage, query: a, report: report)
+        } catch let e as AppProblem where e.description.trimmingCharacters(in: .whitespaces) == "bad request" {
+            throw AppProblem("This Seed Vault is too old for community pages (on the Pi: moss update).")
+        }
     }
 
     // ------------------------------------------------------------ one request
 
-    func fetch(kind: UInt8, query: String, report: @escaping @MainActor (TransferProgress) -> Void) async throws -> Fetched {
+    func fetch(kind: UInt8, query: String, wantPreview: Bool = false,
+               report: @escaping @MainActor (TransferProgress) -> Void) async throws -> Fetched {
         guard link.isReady else { throw AppProblem("Connect to your radio first (Radio tab).") }
         guard !busy else { throw AppProblem("Already fetching something; one at a time.") }
         busy = true
@@ -237,7 +276,7 @@ final class MossClient: ObservableObject {
         let vaultX = try await findVault(report)
         let rid = UInt16.random(in: 1...0xFFFF)
         let session = try ReaderSession(vaultX: vaultX, rid: rid, kind: kind, query: query)
-        let ex = Exchange(rid: rid, seal: session)
+        let ex = Exchange(rid: rid, seal: session, wantPreview: wantPreview)
         active = ex
         return try await run(ex, kind: kind, report: report)
     }
@@ -262,6 +301,14 @@ final class MossClient: ObservableObject {
             p.have = Set(ex.chunks.keys)
             p.attempt = attempts
             if let s = ex.status, s.state == Moss.stateQueued { p.queuePosition = s.value }
+            p.preview = ex.preview?.text ?? ""
+            if let c = ex.capsule, let first = (0..<c.total).first(where: { ex.chunks[$0] == nil }) {
+                let later = ex.chunks.keys.filter { $0 > first }.count
+                if later > 0 {
+                    p.firstMissing = first
+                    p.laterHere = later
+                }
+            }
             if stage == "repairing" {
                 p.eta = nil
             } else if let c = ex.capsule, let first = ex.firstChunkAt, ex.chunks.count >= 5 {
@@ -274,6 +321,10 @@ final class MossClient: ObservableObject {
         }
 
         while true {
+            if Task.isCancelled {
+                sendDone(ex.rid)                      // so the vault stops sending
+                throw CancellationError()
+            }
             let now = uptime()
             if let e = ex.error {
                 throw AppProblem(e)
@@ -391,14 +442,17 @@ final class MossClient: ObservableObject {
         guard Data(SHA256.hash(data: content)).slice(0, 8) == c.hash else {
             throw AppProblem("The page came through blighted (failed its hash check); not keeping it.")
         }
-        // Tell the vault it can stop listening. Twice: if the only DONE is lost,
-        // everyone queued behind us waits out the vault's whole timeout.
-        let rid = ex.rid
+        sendDone(ex.rid)
+        return Fetched(name: opened.name, content: content, elapsed: uptime() - started, spores: c.total)
+    }
+
+    /// Tell the vault it can stop. Twice: if the only DONE is lost, everyone
+    /// queued behind us waits out the vault's whole timeout.
+    private func sendDone(_ rid: UInt16) {
         Task { @MainActor in
             await self.link.send(Moss.makeDone(rid))
             await snooze(self.nackSpacing)
             await self.link.send(Moss.makeDone(rid))
         }
-        return Fetched(name: opened.name, content: content, elapsed: uptime() - started, spores: c.total)
     }
 }

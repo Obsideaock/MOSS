@@ -3,8 +3,11 @@ import SwiftUI
 // MOSS Radio: range-test the link to a Seed Vault, and read Wikipedia from it,
 // through a MeshCore radio on Bluetooth. Part of MOSS (github.com/Obsideaock/MOSS).
 
-let mossGreen = Color(red: 0.31, green: 0.60, blue: 0.36)
-let appVersion = "0.1.0"
+let appVersion = "0.2.0"
+
+enum AppTab: Hashable {
+    case read, range, radio, vault
+}
 
 @main
 struct MossRadioApp: App {
@@ -13,35 +16,50 @@ struct MossRadioApp: App {
     @StateObject private var location: LocationService
     @StateObject private var tester: RangeTester
     @StateObject private var library: Library
+    @StateObject private var pages: PageStore
+    @StateObject private var shelf: Shelf
+    @State private var tab: AppTab = .read
 
     init() {
         let link = RadioLink()
         let location = LocationService()
+        let client = MossClient(link: link)
+        let library = Library()
+        let pages = PageStore()
         _link = StateObject(wrappedValue: link)
         _location = StateObject(wrappedValue: location)
-        _client = StateObject(wrappedValue: MossClient(link: link))
+        _client = StateObject(wrappedValue: client)
         _tester = StateObject(wrappedValue: RangeTester(link: link, location: location))
-        _library = StateObject(wrappedValue: Library())
+        _library = StateObject(wrappedValue: library)
+        _pages = StateObject(wrappedValue: pages)
+        _shelf = StateObject(wrappedValue: Shelf(client: client, library: library, pages: pages, link: link))
     }
 
     var body: some Scene {
         WindowGroup {
-            TabView {
-                RadioView()
-                    .tabItem { Label("Radio", systemImage: "antenna.radiowaves.left.and.right") }
+            TabView(selection: $tab) {
+                ReadView(showRadio: { tab = .radio })
+                    .tabItem { Label("Read", systemImage: "book") }
+                    .tag(AppTab.read)
                 RangeView()
                     .tabItem { Label("Range", systemImage: "map") }
-                ReadView()
-                    .tabItem { Label("Read", systemImage: "book") }
+                    .tag(AppTab.range)
+                RadioView()
+                    .tabItem { Label("Radio", systemImage: "antenna.radiowaves.left.and.right") }
+                    .tag(AppTab.radio)
                 VaultView()
                     .tabItem { Label("Vault", systemImage: "leaf") }
+                    .tag(AppTab.vault)
             }
-            .tint(mossGreen)
+            .tint(Theme.accent)
+            .background(Theme.bg.ignoresSafeArea())
             .environmentObject(link)
             .environmentObject(client)
             .environmentObject(location)
             .environmentObject(tester)
             .environmentObject(library)
+            .environmentObject(pages)
+            .environmentObject(shelf)
         }
     }
 }

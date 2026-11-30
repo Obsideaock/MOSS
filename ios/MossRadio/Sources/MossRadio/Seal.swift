@@ -134,6 +134,11 @@ final class ReaderSession {
     private var ephemeral: Curve25519.KeyAgreement.PrivateKey?
     private(set) var replyKey: SymmetricKey?
 
+    /// The reply key's bytes, for decrypting spores early (LiveText.swift).
+    var replyKeyBytes: Data? {
+        return replyKey?.withUnsafeBytes { Data($0) }
+    }
+
     /// ephemeral and padding are only fixed by the self-check (to compare with
     /// the Python vectors); normally both are fresh random bytes.
     init(vaultX: Data, rid: UInt16, kind: UInt8, query: String,

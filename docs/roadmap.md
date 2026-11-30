@@ -14,8 +14,11 @@ MOSS grows a little at a time. What's done, what's next, and ideas for later.
 ## The iPhone app (MOSS Radio)
 
 1. **Range testing and reading Wikipedia**: done (version 0.1, in `ios/MossRadio`)
-2. Community pages: opening, then writing and uploading them
-3. Vault specs and spore prints
+2. **The reader redesign**: done (version 0.2): the PC reader's look, text
+   while spores arrive, link states, Read later and a download queue,
+   contents, find in page, text size, and opening community pages
+3. Writing and uploading community pages
+4. Vault specs and spore prints
 
 ## Ideas for later
 

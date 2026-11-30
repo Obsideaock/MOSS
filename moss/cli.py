@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import asyncio
+import os
 import contextlib
 import pydoc
 import re
@@ -691,6 +692,9 @@ def build_parser() -> argparse.ArgumentParser:
     from . import PROTOCOL, __version__, config
     ap.add_argument("--version", action="version",
                     version=f"MOSS {__version__} (protocol {PROTOCOL})")
+    ap.add_argument("--debug", "--diagnostic", dest="diag_top", action="store_true",
+                    help="diagnostic mode for this run: print every step as it happens and keep "
+                         "a log in ~/.moss/logs (also in the menu: Settings → Diagnostic mode)")
     saved = config.load()                    # what `moss setup` remembered; flags still win
     common = argparse.ArgumentParser(add_help=False)
     class _Port(argparse.Action):           # an explicit --port beats a saved Bluetooth radio
@@ -714,8 +718,9 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--route", action=argparse.BooleanOptionalAction, default=bool(saved.get("route")),
                         help="send spores along the route the other side's messages came by, instead "
                              "of flooding every repeater (opt-in; falls back to flooding)")
-    common.add_argument("--debug", action="store_true",
-                        help="print everything the MeshCore library does (for diagnosing radio trouble)")
+    common.add_argument("--debug", "--diagnostic", action="store_true",
+                        help="diagnostic mode for this run: print every step (Bluetooth, pairing, each "
+                             "message sent and heard) and keep a log in ~/.moss/logs")
     # Old flags, still accepted so existing setups (like the Pi's service) keep working.
     common.add_argument("--channel", type=int, help=argparse.SUPPRESS)
     common.add_argument("--yes-really-public", action="store_true", help=argparse.SUPPRESS)
@@ -890,11 +895,11 @@ def main(argv: list[str] | None = None) -> None:
         args.fn = cmd_menu
     from .pages_cli import fix_args
     fix_args(args)
-    if getattr(args, "debug", False):
-        import logging
-        logging.basicConfig(level=logging.DEBUG, stream=sys.stderr,
-                            format="%(asctime)s %(name)s %(levelname)s %(message)s")
-        logging.getLogger("meshcore").setLevel(logging.DEBUG)
+    from . import diag
+    asked = getattr(args, "debug", False) or getattr(args, "diag_top", False)
+    if asked or diag.wanted():
+        diag.start("--debug" if asked else ("MOSS_DIAG is set" if os.environ.get("MOSS_DIAG")
+                                            else "Settings → Diagnostic mode"))
     if getattr(args, "max_bytes", None) == 0:
         args.max_bytes = None
     try:
@@ -903,3 +908,12 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(asyncio.run(args.fn(args)))
     except KeyboardInterrupt:
         print("\nstopped", file=sys.stderr)
+    except SystemExit as exc:
+        if isinstance(exc.code, str):                  # an error message: where did it come from?
+            diag.failed("cli", "stopped", exc)
+        elif exc.code not in (None, 0):
+            diag.say("cli", f"exit code {exc.code}")
+        raise
+    except Exception as exc:
+        diag.failed("cli", "crashed", exc)
+        raise

@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Awaitable, Callable, Protocol
 
+from . import diag
 from .protocol import MAX_DATAGRAM, MOSS_DATA_TYPE
 
 Handler = Callable[[bytes], "Awaitable[None] | None"]
@@ -175,7 +176,7 @@ class MeshCoreTransport:
         self._up = asyncio.Event()
         self._lost = asyncio.Event()
         self._task: asyncio.Task | None = None
-        self.log = log or (lambda m: None)
+        self.log = _noting(log or (lambda m: None))
         # One command at a time on the serial link, so a send's answer can't be
         # mistaken for a poll's (both listen for the radio's error reply).
         self._cmd = asyncio.Lock()
@@ -198,6 +199,10 @@ class MeshCoreTransport:
                    pin: str | None = None, route: bool = False) -> "MeshCoreTransport":
         from .channel import check_name
         check_name(channel_name)
+        diag.say("radio", "opening the radio:",
+                 f"Bluetooth {ble or '(any MeshCore radio)'}" if ble is not None else (port or "USB, port picked automatically"),
+                 f"· channel {channel_name}" + (f" · scope {scope}" if scope else "")
+                 + (" · routing on" if route else "") + (" · PIN given for pairing" if pin else ""))
         if ble is not None:
             tx = await cls._open_ble(baud, channel_name, data_type, log, scope, ble, pin)
             tx.route = route
@@ -206,6 +211,8 @@ class MeshCoreTransport:
         port = port or pick_port()
         if port.startswith("/") and not Path(port).exists():
             raise SystemExit(f"no such port: {port}\n{_port_listing()}")
+        if diag.on():
+            diag.say("serial", "serial ports on this computer:\n" + _port_listing())
         tx = cls(port, baud, channel_name, data_type, auto_port=auto, log=log, scope=scope,
                  route=route)
         last = None
@@ -215,6 +222,7 @@ class MeshCoreTransport:
                 break
             except Exception as exc:          # port often still held by a prior run
                 last = exc
+                diag.failed("serial", f"opening {port} failed (try {attempt} of 6)", exc)
                 text = str(exc).lower()
                 if not any(k in text for k in ("access is denied", "permission",
                                                "could not open port", "in use", "no answer")):
@@ -231,8 +239,11 @@ class MeshCoreTransport:
         """Connect over Bluetooth, retrying a little; a stale pairing fails at once."""
         tx = cls(None, baud, channel_name, data_type, log=log, scope=scope, ble=ble, pin=pin)
         last = None
+        if diag.on():
+            await _diag_scan(ble)
         for attempt in range(1, 4):           # Bluetooth is flakier to set up than a cable
             try:
+                diag.say("bt", f"connect try {attempt} of 3")
                 await tx._attach()
                 break
             except ImportError as exc:
@@ -242,7 +253,9 @@ class MeshCoreTransport:
                 raise
             except Exception as exc:
                 last = exc
+                diag.failed("bt", f"connect try {attempt} of 3 failed", exc)
                 if is_stale_pairing(exc):       # retrying can't help: the old pairing is the problem
+                    diag.warn("bt", "that's a stale pairing: the computer's saved keys don't match the radio")
                     raise StalePairing(stale_pairing_help(ble, exc)) from exc
                 await asyncio.sleep(2.0)
         else:
@@ -265,29 +278,47 @@ class MeshCoreTransport:
         """Open the port (or Bluetooth link) and start listening."""
         from meshcore import EventType, MeshCore
         from .channel import ChannelError, find_or_create
+        started = time.monotonic()
         if self.ble is not None:
             from . import blepair
             if self.pin and self.ble and blepair.supported():
                 # meshcore never hands the PIN to the system, and bleak on Windows can't
                 # use one, so pair here first (does nothing if already paired).
-                await blepair.pair(self.ble, self.pin)
+                diag.say("pair", "pairing through Windows first (with the PIN)")
+                result = await blepair.pair(self.ble, self.pin)
+                diag.say("pair", f"pairing: {result}")
             # Never pass the PIN to meshcore: it only makes the library call a pairing
             # that macOS doesn't support (the connection then fails) and that can't use
             # a PIN on Windows anyway. Pairing with a PIN is done above, or by the system.
+            diag.say("bt", f"connecting to {self.ble or 'the first MeshCore radio found'} "
+                           f"(the MeshCore library scans, connects, then opens the radio's data service)")
             mc = await MeshCore.create_ble(address=self.ble or None)
             if mc is None or not getattr(mc, "is_connected", True):
+                diag.warn("bt", f"the library gave back {'nothing' if mc is None else 'a closed connection'} "
+                                f"after {time.monotonic() - started:.1f} s")
                 raise ConnectionError("no MeshCore radio answered over Bluetooth")
+            diag.say("bt", f"connected in {time.monotonic() - started:.1f} s")
         else:
+            diag.say("serial", f"opening {self.port} at {self.baud} baud")
             mc = await MeshCore.create_serial(self.port, self.baud)
             if mc is None or not getattr(mc, "is_connected", True):
+                diag.warn("serial", f"{self.port} opened but the radio didn't answer "
+                                    f"({time.monotonic() - started:.1f} s)")
                 raise ConnectionError("no answer from the radio")
+            diag.say("serial", f"radio answered on {self.port} in {time.monotonic() - started:.1f} s")
         await _ensure_self_info(mc, self.log)
         info = getattr(mc, "self_info", None)
         self.radio_name = (info or {}).get("name", "") if isinstance(info, dict) else ""
+        if diag.on():
+            diag.say("radio", "the radio says: " + _describe_self(info))
         self._EventType = EventType
         try:
-            self.channel, _ = await find_or_create(mc, self.channel_name, EventType, self.log)
+            diag.say("radio", f"looking for {self.channel_name} in the radio's channel slots")
+            self.channel, created = await find_or_create(mc, self.channel_name, EventType, self.log)
+            diag.say("radio", f"{self.channel_name} is in slot {self.channel}"
+                              + (" (just created)" if created else ""))
         except ChannelError as exc:
+            diag.failed("radio", f"couldn't use {self.channel_name}", exc)
             try:
                 await mc.disconnect()
             finally:
@@ -295,6 +326,8 @@ class MeshCoreTransport:
         if self.scope:
             ev = await mc.commands.set_flood_scope(self.scope)
             self.scoped = getattr(ev, "type", None) != EventType.ERROR
+            diag.say("radio", f"scope {self.scope!r}: {'set' if self.scoped else 'refused'} "
+                              f"({getattr(ev, 'type', None)})")
             if not self.scoped:
                 self.log(f"this radio's firmware didn't accept the scope {self.scope!r}; "
                          f"sending unscoped (needs MeshCore 1.12+)")
@@ -312,6 +345,7 @@ class MeshCoreTransport:
         self._lost.clear()
         self.state = "connected"
         self._up.set()
+        diag.say("radio", f"ready on {self.where}, {time.monotonic() - started:.1f} s after starting")
 
     async def _detach(self) -> None:
         """Release the old handle, even if the device is already gone."""
@@ -327,11 +361,13 @@ class MeshCoreTransport:
     def _lose(self, reason: str) -> None:
         if not self._lost.is_set():
             self.lost_reason = reason
+            diag.warn("radio", f"link lost: {reason}")
         self._lost.set()
 
     async def _on_disconnect(self, event) -> None:
         p = getattr(event, "payload", None)
         why = p.get("reason") if isinstance(p, dict) else None
+        diag.warn("radio", f"the library reported a disconnect: {p!r}")
         self._lose(f"the radio's connection closed ({why or 'disconnect'})")
 
     async def _alive(self) -> bool:
@@ -347,9 +383,12 @@ class MeshCoreTransport:
                 ev = await asyncio.wait_for(mc.commands.send_device_query(), self.POLL_TIMEOUT + 2)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            diag.failed("radio", "status check (device query) failed", exc)
             return False
-        return getattr(ev, "type", None) not in (None, self._EventType.ERROR)
+        alive = getattr(ev, "type", None) not in (None, self._EventType.ERROR)
+        diag.say("radio", f"status check: {'answered' if alive else 'no good answer'} ({getattr(ev, 'type', None)})")
+        return alive
 
     async def _supervise(self) -> None:
         while True:
@@ -381,6 +420,7 @@ class MeshCoreTransport:
                     await asyncio.sleep(delay)
                     delay = min(delay * 1.5, 10.0)
                 except Exception as exc:
+                    diag.failed("radio", f"reconnect try {tries} failed", exc)
                     if tries == 1 or tries % 5 == 0:
                         self.log(f"still can't reopen {self.where} (try {tries}): "
                                  f"{type(exc).__name__}: {exc}")
@@ -403,6 +443,7 @@ class MeshCoreTransport:
                 raise
             except Exception as exc:
                 misses += 1
+                diag.failed("radio", f"asking the radio for messages failed ({misses} of {self.DEAD_AFTER})", exc)
                 if misses >= self.DEAD_AFTER:
                     if await self._alive():
                         misses = 0
@@ -416,6 +457,7 @@ class MeshCoreTransport:
             if kind == self._EventType.ERROR and isinstance(payload, dict) \
                     and payload.get("reason") == "no_event_received":
                 misses += 1                   # no answer we could read
+                diag.say("radio", f"the radio didn't answer a poll ({misses} of {self.DEAD_AFTER} before a status check)")
                 if misses >= self.DEAD_AFTER:
                     if await self._alive():   # it answers other questions: it's fine
                         misses = 0
@@ -437,6 +479,9 @@ class MeshCoreTransport:
         p = event.payload if isinstance(event.payload, dict) else {}
         if p.get("rssi") is not None:
             self._last_log = (p.get("snr"), p.get("rssi"), time.monotonic())
+        if diag.on():
+            diag.note("rf", f"radio heard a packet: type {p.get('payload_type')}, route {p.get('route_type')}, "
+                            f"SNR {p.get('snr')}, RSSI {p.get('rssi')}, path {p.get('path') or '-'}")
         if not self.route:
             return
         try:
@@ -481,11 +526,16 @@ class MeshCoreTransport:
         reason = None
         for attempt in range(1, self.SEND_TRIES + 1):
             if not self._up.is_set():
+                diag.say("air", f"link is down: holding a datagram up to {self.SEND_WAIT:.0f} s")
                 try:
                     await asyncio.wait_for(self._up.wait(), self.SEND_WAIT)
                 except asyncio.TimeoutError:
+                    diag.warn("air", "dropped (link still down):", diag.describe(datagram))
                     return                    # lost in the air; the protocol repeats it
             routed = path is not None and self.route and not zero_hop
+            if diag.on():
+                how = "direct only" if zero_hop else (f"routed, {len(path)} hops" if routed else "flooded")
+                diag.say("air", "→", diag.describe(datagram), f"· {how}" + (f" · try {attempt}" if attempt > 1 else ""))
             try:
                 async with self._cmd:
                     if zero_hop:
@@ -501,6 +551,7 @@ class MeshCoreTransport:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                diag.failed("air", "writing to the radio failed", exc)
                 self._lose(f"writing to the radio failed ({type(exc).__name__}: {exc})")
                 return
             if getattr(ev, "type", None) != self._EventType.ERROR:
@@ -510,6 +561,7 @@ class MeshCoreTransport:
             if routed:
                 path = None                   # the radio didn't like the route: flood instead
             reason = getattr(ev, "payload", None)
+            diag.warn("air", f"the radio refused it (try {attempt} of {self.SEND_TRIES}): {reason}")
             await asyncio.sleep(0.4 * attempt)
         self.refused += 1
         self._refused_streak += 1
@@ -532,6 +584,7 @@ class MeshCoreTransport:
         p = event.payload if isinstance(event.payload, dict) else {}
         if p.get("channel_idx", self.channel) != self.channel:
             return
+        diag.say("air", f"← chat message on {self.channel_name}: {str(p.get('text', ''))[:80]!r}")
         for h in list(self.text_handlers):
             result = h(p.get("text", ""), p)
             if inspect.isawaitable(result):
@@ -557,8 +610,10 @@ class MeshCoreTransport:
     async def _on_event(self, event) -> None:
         p = event.payload if isinstance(event.payload, dict) else {}
         if p.get("data_type") != self.data_type:
+            diag.say("air", f"ignored channel data of another type ({p.get('data_type')!r})")
             return
         if "channel_idx" in p and p["channel_idx"] != self.channel:
+            diag.say("air", f"ignored MOSS-type data on channel slot {p['channel_idx']} (not {self.channel_name})")
             return                            # MOSS only listens on its own channel
         raw = p.get("payload")
         if isinstance(raw, str):
@@ -577,12 +632,16 @@ class MeshCoreTransport:
         if log and time.monotonic() - log[2] < 5 and (snr is None or log[0] == snr):
             rssi = log[1]
         self.last_signal = {"snr": snr, "rssi": rssi, "hops": p.get("path_len")}
+        if diag.on():
+            heard = diag.signal(self.last_signal)
+            diag.say("air", "←", diag.describe(bytes(raw)) + (f" · {heard}" if heard else ""))
         if self.route:
             self._remember_route(bytes(raw))
         for h in list(self.handlers):
             await _call(h, bytes(raw))
 
     async def close(self) -> None:
+        diag.say("radio", f"closing the link to {self.where}")
         self.state = "closed"
         self._lost.set()
         if self._task:
@@ -636,15 +695,19 @@ async def _ensure_self_info(mc, log) -> None:
     ask = getattr(getattr(mc, "commands", None), "send_appstart", None)
     if ask is None:
         return
+    diag.say("radio", "the radio hasn't described itself yet (its answer was late); asking again")
     for wait in (5, 8):
         try:
             await ask(timeout=wait)
         except Exception as exc:              # never fatal: MOSS works without the description
+            diag.failed("radio", "asking the radio to describe itself failed", exc)
             log(f"asking the radio to describe itself failed: {exc}")
             return
         info = getattr(mc, "self_info", None)
         if isinstance(info, dict) and info.get("radio_freq"):
+            diag.say("radio", f"it answered (waited up to {wait} s)")
             return
+        diag.say("radio", f"no description after {wait} s")
     log("the radio didn't describe itself (name, frequency...); everything else still works")
 
 
@@ -698,13 +761,18 @@ async def scan_ble(seconds: float = 6.0) -> list[tuple[str, str, int | None]]:
     """MeshCore radios advertising over Bluetooth nearby: (address, name, signal dBm),
     strongest first. The address is a MAC on Windows/Linux and an ID on macOS."""
     from bleak import BleakScanner
+    diag.say("bt", f"scanning for Bluetooth devices for {seconds:g} s")
     found = await BleakScanner.discover(timeout=seconds, return_adv=True)
     out = []
     for dev, adv in found.values():
         name = adv.local_name or dev.name or ""
         uuids = [u.lower() for u in (adv.service_uuids or [])]
-        if name.startswith("MeshCore") or BLE_UART_SERVICE in uuids:
+        meshcore = name.startswith("MeshCore") or BLE_UART_SERVICE in uuids
+        diag.say("bt", f"  saw {dev.address}  {name or '(no name)'}  {adv.rssi} dBm"
+                       + ("  ← MeshCore" if meshcore else ""))
+        if meshcore:
             out.append((dev.address, name or "MeshCore radio", adv.rssi))
+    diag.say("bt", f"scan done: {len(found)} device(s), {len(out)} MeshCore radio(s)")
     return sorted(out, key=lambda r: -(r[2] if r[2] is not None else -999))
 
 
@@ -728,3 +796,40 @@ def _open_group(secret: bytes, body: bytes) -> bytes | None:
     if hmac.new(secret.ljust(32, b"\0"), ct, hashlib.sha256).digest()[:2] != mac:
         return None
     return AES.new(secret, AES.MODE_ECB).decrypt(ct)
+
+
+# ---------------------------------------------------------------- diagnostic mode helpers
+
+def _noting(log: Callable[[str], None]) -> Callable[[str], None]:
+    """The radio's usual messages also go into the diagnostic log file."""
+    def say(message: str) -> None:
+        diag.note("radio", message)
+        log(message)
+    return say
+
+
+def _describe_self(info) -> str:
+    if not isinstance(info, dict) or not info:
+        return "nothing (no description)"
+    keys = ("name", "radio_freq", "radio_bw", "radio_sf", "radio_cr", "tx_power", "max_tx_power",
+            "adv_lat", "adv_lon")
+    return ", ".join(f"{k}={info[k]!r}" for k in keys if k in info) or repr(sorted(info))
+
+
+async def _diag_scan(ble: str | None) -> None:
+    """Diagnostic mode, before connecting: is the radio advertising at all,
+    and how strongly? (A radio connected to a phone usually stops advertising.)"""
+    try:
+        found = await scan_ble(4.0)
+    except Exception as exc:
+        diag.failed("bt", "the Bluetooth scan failed", exc)
+        return
+    if ble:
+        want = ble.lower()
+        hit = [f for f in found if f[0].lower() == want or f[1].lower() == want]
+        if hit:
+            diag.say("bt", f"{ble} is advertising ({hit[0][2]} dBm): it's on, in range and free")
+        else:
+            diag.warn("bt", f"{ble} wasn't seen advertising. It may be off, out of range, already "
+                            f"connected to something (the MeshCore phone app?), or Windows may be "
+                            f"holding a connection to it")

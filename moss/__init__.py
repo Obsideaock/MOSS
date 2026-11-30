@@ -1,6 +1,6 @@
 """MOSS: Wikipedia and community pages over MeshCore radios."""
 
-__version__ = "0.6.1"
+__version__ = "0.6.2"
 # Bumped when a Seed Vault learns a new kind of request, so readers can tell
 # "your vault is older" apart from "you asked for something odd".
 #   1  search, article            2  community pages, uploads

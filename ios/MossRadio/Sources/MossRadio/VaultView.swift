@@ -62,6 +62,7 @@ struct VaultView: View {
                 } footer: {
                     Text("Check the fingerprint matches the one the Pi shows (moss vault-info, or the Seed Vault menu). Only that vault can answer your requests or send you pages.")
                 }
+                .mossRows()
 
                 Section {
                     Button {
@@ -94,6 +95,7 @@ struct VaultView: View {
                 } footer: {
                     Text("Replays messages made by the Python MOSS to prove this phone speaks it exactly: the encryption, the spores, the pings. Needs no radio.")
                 }
+                .mossRows()
 
                 Section("Privacy") {
                     Text("Searches and articles are encrypted end to end: other people on the mesh can't see what you read. Range-test pings aren't encrypted, but carry only a test number. Locations from range tests stay on this phone unless you export them.")
@@ -101,6 +103,7 @@ struct VaultView: View {
                     Text("Your radio announces its name (and, if set to, its location) to the mesh by itself. In the MeshCore app, turn off sharing its location and don't use your real name for it.")
                         .font(.callout)
                 }
+                .mossRows()
 
                 Section("About") {
                     LabeledContent("MOSS Radio", value: appVersion)
@@ -112,7 +115,9 @@ struct VaultView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                .mossRows()
             }
+            .mossList()
             .navigationTitle("Seed Vault")
             .confirmationDialog("Forget this Seed Vault?", isPresented: $confirmForget, titleVisibility: .visible) {
                 Button("Forget it", role: .destructive) {

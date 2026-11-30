@@ -116,6 +116,88 @@ enum SelfCheck {
             }
             return nil
         }
+        check("Text shows while spores arrive (early decryption)") {
+            guard let s = session, let c = capsule, let key = s.replyKeyBytes else { return "no capsule" }
+            let decoder = PreviewDecoder(key: key, bodyLength: c.bodyLength, compressed: c.flags & Moss.flagZlib != 0)
+            var chunks: [Int: Data] = [:]
+            var full = ""
+            var wire = Data()
+            for raw in v.chunks {
+                if let piece = Moss.parseChunk(raw) { wire.append(piece.payload) }
+            }
+            if let body = try? s.openBody(wire, bodyLength: c.bodyLength), let page = Moss.inflate(body.blob) {
+                full = String(decoding: page, as: UTF8.self)
+            }
+            for (i, raw) in v.chunks.enumerated().reversed() {     // last spore first: nothing shows until the first
+                guard let piece = Moss.parseChunk(raw) else { return "bad spore" }
+                chunks[piece.index] = piece.payload
+                decoder.feed(chunks)
+                if i > 0 && !decoder.text.isEmpty { return "showed text before spore 1 arrived" }
+                if !full.hasPrefix(decoder.text) { return "early text differs from the checked page" }
+            }
+            if decoder.broken { return "couldn't unpack the early text" }
+            if decoder.text != full { return "got \(decoder.text.count) of \(full.count) characters" }
+            // In order, as usual: spore 1 alone should already show the start.
+            let inOrder = PreviewDecoder(key: key, bodyLength: c.bodyLength, compressed: c.flags & Moss.flagZlib != 0)
+            var some: [Int: Data] = [:]
+            for raw in v.chunks {
+                guard let piece = Moss.parseChunk(raw) else { return "bad spore" }
+                some[piece.index] = piece.payload
+                inOrder.feed(some)
+                if inOrder.text.isEmpty { return "nothing showed after spore \(piece.index + 1)" }
+                if !full.hasPrefix(inOrder.text) { return "early text differs from the checked page" }
+            }
+            return inOrder.text == full ? nil : "in order: got \(inOrder.text.count) of \(full.count) characters"
+        }
+        check("Community page: signature, record and body check out") {
+            let p = try CommunityPage.load(v.pageFile)
+            if p.address != v.pageAddress { return "address \(p.address)" }
+            if p.title != v.pageTitle { return "title \(p.title)" }
+            if p.version != v.pageVersion { return "version \(p.version)" }
+            if p.fingerprint != v.pageFingerprint { return "fingerprint \(p.fingerprint)" }
+            return p.text == v.pageText ? nil : "text differs"
+        }
+        check("A tampered community page is refused") {
+            var body = v.pageFile
+            body[body.count - 3] ^= 0x01                         // the compressed text
+            if (try? CommunityPage.load(body)) != nil { return "accepted a changed body" }
+            var record = v.pageFile
+            record[24] ^= 0x01                                    // a letter of the signed record
+            if (try? CommunityPage.load(record)) != nil { return "accepted a changed record" }
+            return nil
+        }
+        check("Article layout: title, source, hatnote, key facts, formulas") {
+            let md = """
+            # Slow sand filter
+
+            *Source: Wikipedia, https://en.wikipedia.org/wiki/Slow_sand_filter — text under CC BY-SA 4.0. Images and navigation removed.*
+
+            *Not to be confused with [[Rapid sand filter]].*
+
+            A **slow sand filter** cleans [[Water purification|drinking water]].
+
+            :::facts Slow sand filter
+            !Slow sand filter
+            Type\tBiological water filter
+            Flow rate\t0.1–0.3 m/h
+            :::
+
+            $$Q = A \\cdot v \\cdot 24$$
+            """
+            let doc = ArticleText.parse(md)
+            if doc.title != "Slow sand filter" { return "title \(doc.title ?? "none")" }
+            if doc.source != "https://en.wikipedia.org/wiki/Slow_sand_filter" { return "source \(doc.source ?? "none")" }
+            if doc.licence != "CC BY-SA 4.0" { return "licence \(doc.licence ?? "none")" }
+            guard doc.blocks.count == 4 else { return "\(doc.blocks.count) blocks, expected 4" }
+            guard case .hatnote = doc.blocks[0].kind else { return "no hatnote" }
+            guard case .paragraph = doc.blocks[1].kind else { return "no paragraph" }
+            guard case .facts(let rows) = doc.blocks[2].kind, rows.count == 3, rows[1].count == 2 else { return "key facts wrong" }
+            guard case .math(let tex) = doc.blocks[3].kind else { return "no formula" }
+            if TeX.unicode(tex) != "Q = A · v · 24" { return "formula shows as \(TeX.unicode(tex) ?? "TeX")" }
+            if TeX.unicode("x^2 + \\frac{1}{2}") != "x² + 1/2" { return "x^2 + 1/2 shows as \(TeX.unicode("x^2 + \\frac{1}{2}") ?? "TeX")" }
+            let links = ArticleText.links(doc).map { $0.target }
+            return links == ["Rapid sand filter", "Water purification"] ? nil : "links \(links)"
+        }
         return out
     }
 }

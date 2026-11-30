@@ -11,7 +11,7 @@ import asyncio
 import re
 from pathlib import Path
 
-from . import config, pages as PG, radiocheck, service, setup, ui, updater
+from . import config, diag, pages as PG, radiocheck, service, setup, ui, updater
 
 
 # ---------------------------------------------------------------- helpers
@@ -28,7 +28,11 @@ def run_cli(argv: list[str], wait: bool = True) -> None:
         ui.note("stopped")
     except SystemExit as exc:
         if exc.code not in (None, 0):
+            diag.failed("menu", f"moss {' '.join(diag.redact(argv))} stopped", exc)
             ui.fail(str(exc.code))
+    except Exception as exc:
+        diag.failed("menu", f"moss {' '.join(diag.redact(argv))} crashed", exc)
+        ui.fail(f"{type(exc).__name__}: {exc}")
     if wait:
         ui.pause()
 
@@ -39,6 +43,7 @@ def _run_async(coro) -> None:
     except KeyboardInterrupt:
         ui.note("stopped")
     except (Exception, SystemExit) as exc:
+        diag.failed("menu", "stopped", exc)
         ui.fail(str(exc))
 
 
@@ -392,6 +397,36 @@ def radio_menu() -> None:
 
 # ---------------------------------------------------------------- shared items
 
+def diagnostic_status() -> list[str]:
+    """For the menu's header: a reminder while diagnostic mode is on."""
+    if not diag.on():
+        return []
+    where = diag.log_file()
+    return [f"[yellow]diagnostic mode on[/]: every step prints as it happens"
+            + (f"; log in {where}" if where else "")]
+
+
+def toggle_diagnostic(vault: bool = False) -> None:
+    on = bool(config.load().get("diagnostic"))
+    ui.note("Diagnostic mode prints every step as it happens: connecting to the radio over "
+            "Bluetooth or USB (scanning, pairing, the link coming up), each message sent and "
+            "heard, each stage of a request, and the full error behind any failure. It's also "
+            f"saved to a log file in {diag.logs_dir()} to send to whoever is helping. The "
+            "Bluetooth PIN and keys are never written; search words can be, so look over a "
+            "log before posting it publicly.")
+    if not ui.confirm(f"Diagnostic mode is {'on' if on else 'off'}. Turn it {'off' if on else 'on'}?", True):
+        return
+    config.update(diagnostic=not on)
+    if on:
+        diag.stop()
+        ui.ok("diagnostic mode off")
+    else:
+        path = diag.start("turned on in the menu")
+        ui.ok("diagnostic mode on" + (f": logging to {path}" if path else ""))
+    if vault and service.available() and service.is_active():
+        ui.note("The Seed Vault service reads this when it starts, so it's restarting now.")
+        (ui.ok if service.control("restart") else ui.fail)("Seed Vault restart: done")
+
 def do_update() -> None:
     cfg = config.load()
     branch = ui.choose("Update from which branch?", [
@@ -421,7 +456,8 @@ def reader_menu() -> None:
         ui.header("MOSS · reader",
                   f"radio   {config.radio_label(cfg)}",
                   f"vault   {_vault_fp()}",
-                  f"version {updater.current()}")
+                  f"version {updater.current()}",
+                  *diagnostic_status())
 
     def saved():
         from .cache import Cache
@@ -474,6 +510,8 @@ def reader_menu() -> None:
         _loop(lambda: None, lambda: [("Radio (USB or Bluetooth)", port), ("Region scope", scope),
                                      ("Routing instead of flooding (opt-in)", routing),
                                      ("Trusted Seed Vault", trust),
+                                     (f"Diagnostic mode ({'on' if diag.on() else 'off'}): print every step, "
+                                      f"for finding where things fail", toggle_diagnostic),
                                      ("Run the whole setup again", lambda: setup.run())])
 
     _loop(head, lambda: [
@@ -506,7 +544,10 @@ def vault_menu() -> None:
                   f"library {env.get('MOSS_ZIM', 'not set')}",
                   f"radio   {env.get('MOSS_PORT', 'not set')}",
                   f"keys    {fp}",
-                  f"version {updater.current()}")
+                  f"version {updater.current()}",
+                  *diagnostic_status(),
+                  *(["[yellow]diagnostic mode on[/] for the Seed Vault service too (its log shows every step)"]
+                    if config.load().get("diagnostic") and not diag.on() else []))
 
     def status():
         ui.console.print(service.recent_log(20) or "(no log yet)")
@@ -573,6 +614,8 @@ def vault_menu() -> None:
         ("Change radio port", port),
         ("Extra options", extra),
         ("Spore print", spore_print),
+        (f"Diagnostic mode ({'on' if config.load().get('diagnostic') else 'off'}): every step in the log",
+         lambda: toggle_diagnostic(vault=True)),
         ("Update MOSS", do_update),
         ("Run the whole setup again", lambda: setup.run()),
     ])

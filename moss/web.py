@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from . import diag
 from . import pages as PG
 from .client import MossClient, MossError, Progress
 
@@ -131,8 +132,10 @@ class App:
             job.state = "done"
         except MossError as exc:
             job.state, job.error = "error", str(exc)
+            diag.warn("web", f"{job.kind} {job.query!r} failed: {exc}")
         except Exception as exc:                       # never hang the page
             job.state, job.error = "error", f"unexpected: {exc!r}"
+            diag.failed("web", f"{job.kind} {job.query!r} crashed", exc)
 
     def _marked(self, found: list[dict]) -> list[dict]:
         """Add what this reader knows locally (never sent anywhere)."""
@@ -183,8 +186,10 @@ def make_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
         server_version = "MOSS"
 
-        def log_message(self, *args):        # keep the terminal for the radio log
-            pass
+        def log_message(self, fmt, *args):   # keep the terminal for the radio log
+            if diag.on() and "/api/job/" not in (getattr(self, "path", "") or ""):     # job polls: twice a second
+                diag.say("web", f"{getattr(self, 'command', '?')} {getattr(self, 'path', '?')} -> "
+                                f"{args[1] if len(args) > 1 else ''}")
 
         # ---- helpers
         def _host_ok(self) -> bool:

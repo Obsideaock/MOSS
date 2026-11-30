@@ -23,6 +23,7 @@ import json
 import time
 import zlib
 
+from . import diag
 from . import pages as PG
 from . import sporeprint as SP
 from dataclasses import dataclass, field
@@ -99,7 +100,7 @@ class Gateway:
         self.tx, self.source = tx, source
         self.gap, self.rounds, self.wait, self.settle = gap, rounds, wait, settle
         self.max_queue = max_queue
-        self.log = log
+        self.log = _noting(log)
         self.keys, self.pad_sizes, self.log_queries = keys, pad_sizes, log_queries
         self.capsule_every = capsule_every
         self.pages = pages
@@ -595,3 +596,11 @@ class Gateway:
         await self.tx.send(s.final)
         await asyncio.sleep(self.gap)
         await self.tx.send(s.final)                # twice: a lost result means a re-upload
+
+
+def _noting(log):
+    """The vault's usual log lines also go into the diagnostic log file."""
+    def say(message: str) -> None:
+        diag.note("vault", message)
+        log(message)
+    return say

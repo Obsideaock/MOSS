@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from struct import error as struct_error
 from typing import Callable
 
+from . import diag
 from . import pages as PG
 from . import protocol as P
 from . import seal as S
@@ -196,7 +197,11 @@ class _Exchange:
                 m = self.seal.open_capsule(raw) if self.seal else P.parse_manifest(raw)
             except (S.SealError, ValueError, IndexError):
                 self.bad_capsules += 1  # not ours (same transfer number), or tampered with
+                diag.warn("req", f"#{self.rid:04x}: a description arrived that wouldn't open "
+                                 f"(another reader's with the same number, or damaged)")
                 return
+            diag.say("req", f"#{self.rid:04x}: description opened: {m['total']} spores, "
+                            f"{m.get('body_len', m.get('length', '?'))} bytes")
             if self.manifest is None:
                 self.manifest = m
                 # Adopt what arrived while the manifest was missing.
@@ -269,8 +274,12 @@ class Requester:
     def _on_datagram(self, raw: bytes) -> None:
         if raw and raw[0] == S.HELLO and self.keyring is not None:
             heard = S.verify_hello(raw)
+            if not heard:
+                diag.warn("req", "a HELLO arrived whose signature doesn't check out; ignored")
             if heard:
                 self._hello_result = self.keyring.offer(*heard)
+                diag.say("req", f"Seed Vault {heard[2]!r} ({S.fingerprint(heard[0], heard[1])}) said "
+                                f"hello: {self._hello_result}")
                 if self._hello_result in ("mismatch", "unexpected"):
                     # Another vault, or ours with new keys. Not a reason to stop:
                     # ours may answer too. It explains things only if nobody does.
@@ -296,6 +305,8 @@ class Requester:
         for attempt in range(1, self.request_attempts + 6):
             report(Progress(stage="requesting", message="looking for the Seed Vault",
                             elapsed=time.monotonic() - started, attempt=attempt))
+            diag.say("req", f"no Seed Vault trusted yet: asking who's there (try {attempt} of "
+                            f"{self.request_attempts + 5}, waiting {self.request_timeout:g} s)")
             self._hello.clear()
             await self.tx.send(bytes([S.WHOIS]) + random.randint(1, 0xFFFF).to_bytes(2, "little"))
             try:
@@ -322,8 +333,16 @@ class Requester:
                 seal = S.ReaderSession(await self._find_vault(report), rid, kind, query)
             ex = _Exchange(rid, kind == P.KIND_ARTICLE, seal)
             self._active = ex
+            diag.say("req", f"#{rid:04x}: new request: {P.KIND_NAMES.get(kind, kind)} {query!r} "
+                            f"({'encrypted' if seal else 'NOT encrypted (--plain)'})")
             try:
-                return await self._run(ex, kind, query, report)
+                got = await self._run(ex, kind, query, report)
+                diag.say("req", f"#{rid:04x}: arrived whole and checked: {got.chunks} spores in "
+                                f"{got.elapsed:.1f} s")
+                return got
+            except MossError as exc:
+                diag.warn("req", f"#{rid:04x}: failed: {exc}")
+                raise
             finally:
                 self._active = None
 
@@ -389,6 +408,9 @@ class Requester:
                                 f"your Pi was reset on purpose, run: python -m moss trust --forget")
                         raise MossError("no pulse from the Seed Vault. Is it running, "
                                         "and are you on the same channel?")
+                    diag.say("req", f"#{ex.rid:04x}: sending the request (try {attempts + 1} of "
+                                    f"{self.request_attempts}; next try after {self.request_timeout:g} s "
+                                    f"without an answer)")
                     await self.tx.send(request)
                     if attempts and self.keyring is not None:
                         # No answer: is the vault there at all, with the key we know?
@@ -415,6 +437,10 @@ class Requester:
                 silent = (now - ex.last_heard >= self.request_timeout
                           and now - last_request >= self.request_timeout)
                 if flowing or stalled or silent:
+                    diag.say("req", f"#{ex.rid:04x}: asking again: " + (
+                        "spores arriving but the description was lost" if flowing else
+                        "spores stopped and the description is still missing" if stalled else
+                        f"nothing heard for {self.request_timeout:g} s"))
                     await self.tx.send(request)
                     last_request = time.monotonic()
                     ex.orphans = 0
@@ -437,6 +463,9 @@ class Requester:
                     if fruitless > self.max_nacks:
                         raise MossError(f"transfer incomplete: "
                                         f"{len(ex.chunks)}/{m['total']} spores")
+                    diag.say("req", f"#{ex.rid:04x}: quiet for {self.quiet:g} s with "
+                                    f"{len(ex.chunks)} of {m['total']} spores: asking for the missing ones "
+                                    f"(repair {nacks + 1}; {fruitless} brought nothing new)")
                     await self._ask_for_gaps(ex)
                     nacks += 1
                     ex.last_heard = time.monotonic()
@@ -454,6 +483,8 @@ class Requester:
                 stage = "receiving"
 
             sig = (stage, len(ex.chunks), ex.status, attempts, m is not None)
+            if last_sig is None or stage != last_sig[0]:
+                diag.say("req", f"#{ex.rid:04x}: stage: {stage} ({time.monotonic() - started:.1f} s in)")
             if sig != last_sig or now - last_report >= 0.5:
                 report(snapshot(stage))
                 last_sig, last_report = sig, now
@@ -477,6 +508,7 @@ class Requester:
     def _finish(self, ex: _Exchange, started: float) -> Fetched:
         m = ex.manifest
         blob = b"".join(ex.chunks[i] for i in range(m["total"]))
+        diag.say("req", f"#{ex.rid:04x}: all {m['total']} spores in: decrypting and checking")
         if ex.seal is not None:
             try:
                 m["name"], blob = ex.seal.open_body(blob, m["body_len"])
@@ -559,6 +591,7 @@ async def _upload(req: "Requester", page: bytes, offer: str, report: ProgressCal
     ex = _UploadExchange(rid, seal)
     req._active = ex
     started = time.monotonic()
+    diag.say("req", f"#{rid:04x}: new upload: {offer!r}, {len(page)} bytes")
     try:
         attempts, last_request = 0, 0.0
         chunks: list[bytes] = []
@@ -596,6 +629,7 @@ async def _upload(req: "Requester", page: bytes, offer: str, report: ProgressCal
             if ex.error:
                 raise MossError(_explain(ex.error, P.KIND_UPLOAD))
             if ex.result:
+                diag.say("req", f"#{rid:04x}: upload finished: {ex.result}")
                 return ex.result
             if ex.accepted is None:
                 waiting = ex.status is not None
@@ -612,6 +646,7 @@ async def _upload(req: "Requester", page: bytes, offer: str, report: ProgressCal
                 progress("queued" if waiting and ex.status[0] == P.ST_QUEUED else "requesting")
             elif not sent_once:
                 chunks = seal.seal_upload(page)
+                diag.say("req", f"#{rid:04x}: the Seed Vault accepted the upload: sending {len(chunks)} spores")
                 sent_once = True
                 ex.reaccepted = False
                 await send(list(range(len(chunks))), "uploading")

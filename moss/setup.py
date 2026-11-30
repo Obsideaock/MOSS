@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config, radiocheck, service
+from . import config, diag, radiocheck, service
 
 ROLES = ("reader", "vault")
 
@@ -168,6 +168,7 @@ def _check_radio(ui, link, quiet: bool = False) -> bool:
             asyncio.run(radiocheck.info(link, out=lines.append, pause_vault=False))
     except (Exception, SystemExit) as exc:
         _last_failure = exc
+        diag.failed("setup", f"radio check on {where} failed", exc)
         if quiet:                                   # a retry is coming; don't alarm anyone yet
             return False
         ui.fail(f"couldn't use the radio on {where}: {exc}")
@@ -269,6 +270,7 @@ def _pair_with_pin(ui, link) -> bool:
                 continue
             return False
         except (Exception, SystemExit) as exc:
+            diag.failed("setup", "pairing failed", exc)
             ui.fail(f"pairing failed: {exc}")
             if ui.confirm("Try pairing again?", True):
                 continue
@@ -278,6 +280,7 @@ def _pair_with_pin(ui, link) -> bool:
         # Windows needs a few seconds after pairing before the radio will talk; the very
         # first connection straight after pairing often fails, then works a moment later.
         for wait in PAIR_SETTLE_WAITS:
+            diag.say("setup", f"waiting {wait:g} s for Windows to finish pairing, then checking the radio")
             with ui.spin("letting Windows finish pairing..."):
                 time.sleep(wait)
             if _check_radio(ui, link, quiet=wait != PAIR_SETTLE_WAITS[-1]):

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import sys
 
+from . import diag
+
 
 class PairingError(SystemExit):
     """Pairing failed; the message says why and what to do."""
@@ -66,20 +68,30 @@ async def pair(address: str, pin: str | None, fresh: bool = False) -> str:
     if not supported():
         return "skipped: this system pairs through its own window"
     pin = (pin or "").strip()
+    diag.say("pair", f"pairing with {address}: PIN {'given (' + str(len(pin)) + ' digits)' if pin else 'not given'}"
+                     f"{', forgetting any old pairing first' if fresh else ''}")
     if pin and not pin.isdigit():
         raise WrongPin("the PIN should be digits only (it's in the MeshCore app's settings)")
     BluetoothLEDevice, Kinds, Level, Status = _winrt()
+    diag.say("pair", "asking Windows for the device")
     device = await BluetoothLEDevice.from_bluetooth_address_async(_address_int(address))
     if device is None:
+        diag.warn("pair", "Windows returned no device for that address")
         raise PairingError(f"Windows can't find the radio {address}: is it switched on, nearby, "
                            f"and disconnected from the MeshCore phone app?")
     pairing = device.device_information.pairing
+    diag.say("pair", f"Windows knows it as {getattr(device, 'name', '?')!r}: paired={pairing.is_paired}, "
+                     f"can pair={pairing.can_pair}, connection={_status_name(getattr(device, 'connection_status', '?'))}, "
+                     f"protection={_status_name(getattr(pairing, 'protection_level', '?'))}")
     if pairing.is_paired:
         if not fresh:
             return "already paired"
-        await pairing.unpair_async()
+        diag.say("pair", "forgetting the old pairing")
+        unpaired = await pairing.unpair_async()
+        diag.say("pair", f"forget: {_status_name(getattr(unpaired, 'status', unpaired))}")
         device = await BluetoothLEDevice.from_bluetooth_address_async(_address_int(address))
         pairing = device.device_information.pairing
+        diag.say("pair", f"now: paired={pairing.is_paired}, can pair={pairing.can_pair}")
     if not pairing.can_pair:
         raise PairingError(f"Windows says the radio {address} can't be paired right now; "
                            f"restart the radio and try again")
@@ -87,6 +99,7 @@ async def pair(address: str, pin: str | None, fresh: bool = False) -> str:
     asked_for_pin: list[bool] = []
 
     def on_request(sender, args):
+        diag.say("pair", f"the radio asks for: {_status_name(args.pairing_kind)}")
         if args.pairing_kind == Kinds.PROVIDE_PIN:
             asked_for_pin.append(True)
             if pin:
@@ -97,11 +110,14 @@ async def pair(address: str, pin: str | None, fresh: bool = False) -> str:
     kinds = Kinds.CONFIRM_ONLY | Kinds.PROVIDE_PIN | Kinds.CONFIRM_PIN_MATCH
     custom = pairing.custom
     token = custom.add_pairing_requested(on_request)
+    diag.say("pair", "pairing (encryption and authentication)...")
     try:
         result = await custom.pair_with_protection_level_async(
             kinds, Level.ENCRYPTION_AND_AUTHENTICATION)
     finally:
         custom.remove_pairing_requested(token)
+    diag.say("pair", f"Windows says: {_status_name(result.status)}"
+                     f"{'' if asked_for_pin else ' (the radio never asked for a PIN)'}")
 
     if result.status in (Status.PAIRED, Status.ALREADY_PAIRED):
         return "paired"

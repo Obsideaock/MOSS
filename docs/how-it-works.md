@@ -330,8 +330,9 @@ before declaring the link lost, MOSS asks the radio a simple "what device are
 you?" question, and only reconnects if that goes unanswered too. Every
 disconnect message says why (`radio link lost: the radio stopped answering
 (...)`), and if reopening keeps failing, the error is shown on the first try
-and every fifth. `--debug` prints everything the radio and the MeshCore
-library say, for chasing anything stranger.
+and every fifth. [Diagnostic mode](reference.md#diagnostic-mode) (`--debug`, or
+*Settings → Diagnostic mode*) prints every step and keeps a log of everything
+the radio and the MeshCore library say, for chasing anything stranger.
 
 `tools/reset_radio.py` is still there for a radio that's genuinely stuck:
 `--who` shows what's holding the port, `--hard` reboots the board over serial.

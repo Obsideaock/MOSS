@@ -24,6 +24,8 @@ import hashlib
 import re
 from typing import Callable
 
+from . import diag
+
 DEFAULT_CHANNEL = "#moss"
 # What the MeshCore app allows when someone types a hashtag channel name; any
 # other spelling would give a different key from the one people join in the app.
@@ -55,19 +57,29 @@ async def find_or_create(mc, name: str, EventType, log: Callable[[str], None]) -
     try:
         info = await mc.commands.send_device_query()
         p = getattr(info, "payload", None)
+        if diag.on():
+            shown = {k: v for k, v in (p or {}).items() if k in
+                     ("fw ver", "fw_build", "model", "ver", "max_contacts", "max_channels", "ble_pin")} \
+                if isinstance(p, dict) else p
+            if isinstance(shown, dict) and "ble_pin" in shown:
+                shown["ble_pin"] = "(hidden)"
+            diag.say("radio", f"device info: {getattr(info, 'type', None)} {shown!r}")
         if isinstance(p, dict) and p.get("max_channels"):
             max_channels = int(p["max_channels"])
-    except Exception:
-        pass                                # older firmware: assume 8 slots
+    except Exception as exc:
+        diag.failed("radio", "device query failed (older firmware?): assuming 8 channel slots", exc)
 
     free = None
     for idx in range(max_channels):
         ev = await mc.commands.get_channel(idx)
         p = getattr(ev, "payload", None)
         if getattr(ev, "type", None) != EventType.CHANNEL_INFO or not isinstance(p, dict):
+            diag.say("radio", f"  slot {idx}: no answer we could read ({getattr(ev, 'type', None)})")
             continue
         slot_name = p.get("channel_name", "") or ""
         slot_secret = bytes(p.get("channel_secret") or b"")
+        diag.say("radio", f"  slot {idx}: " + (repr(slot_name) if slot_name else "empty")
+                 + ("" if not slot_name else (" (key matches)" if slot_secret == secret else " (other key)")))
         if slot_name == name and slot_secret == secret:
             return idx, False
         if slot_name == name:
