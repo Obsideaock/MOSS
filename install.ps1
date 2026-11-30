@@ -29,6 +29,13 @@ function Refresh-Path {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
                 [Environment]::GetEnvironmentVariable("Path", "User")
 }
+function Native([scriptblock]$Block) {
+    # Run a program. Windows PowerShell turns anything a program writes to
+    # stderr into an error, and with "Stop" above that ends the whole script,
+    # even for a harmless warning from pip. Here only the exit code counts.
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { & $Block } finally { $ErrorActionPreference = $old }
+}
 function Git-Quiet {
     # git writes progress to stderr; don't let PowerShell treat that as an error
     $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
@@ -56,7 +63,7 @@ function Find-Python {
         if ($exe.Source -like "*\WindowsApps\*") { continue }
         $rest = @($cmd | Select-Object -Skip 1)
         try {
-            $v = & $cmd[0] @rest -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>$null
+            $v = Native { & $cmd[0] @rest -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>$null }
         } catch { continue }
         if ($LASTEXITCODE -eq 0 -and $v) {
             $parts = "$v".Trim().Split(".")
@@ -131,7 +138,7 @@ Ok "MOSS code in $Dir ($head)"
 $VenvPy = Join-Path $Dir ".venv\Scripts\python.exe"
 $healthy = $false
 if (Test-Path $VenvPy) {
-    & $VenvPy -c "import sys" 2>$null
+    Native { & $VenvPy -c "import sys" 2>$null }
     $healthy = ($LASTEXITCODE -eq 0)
 }
 if (-not $healthy) {
@@ -140,11 +147,16 @@ if (-not $healthy) {
     if ($LASTEXITCODE -ne 0) { Die "couldn't make the Python environment" }
 }
 Write-Host "  installing Python packages..."
-# pip prints pages of harmless build notes; show them only on failure.
+# pip prints pages of harmless build notes and warnings; keep them in a log
+# and show them only if it actually fails (a non-zero exit code).
 $PipLog = New-TemporaryFile
-& $VenvPy -m pip install --quiet --upgrade pip *> $PipLog
-if ($LASTEXITCODE -eq 0) { & $VenvPy -m pip install --quiet -e $Dir *> $PipLog }
-if ($LASTEXITCODE -ne 0) {
+Native { & $VenvPy -m pip install --quiet --upgrade pip 2>&1 | ForEach-Object { "$_" } | Out-File -FilePath $PipLog -Append -Encoding utf8 }
+$pipCode = $LASTEXITCODE
+if ($pipCode -eq 0) {
+    Native { & $VenvPy -m pip install --quiet -e $Dir 2>&1 | ForEach-Object { "$_" } | Out-File -FilePath $PipLog -Append -Encoding utf8 }
+    $pipCode = $LASTEXITCODE
+}
+if ($pipCode -ne 0) {
     Get-Content $PipLog -Tail 30
     Remove-Item $PipLog -ErrorAction SilentlyContinue
     Die "installing the Python packages failed (see above)"
